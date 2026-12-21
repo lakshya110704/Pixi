@@ -37,7 +37,7 @@ Optional files, never committed:
 The home server is reached with `ssh homelab`; set `PIXI_SSH_HOST` to use another alias.
 
 ## Alexa (optional)
-Create a custom skill, paste `alexa_model.json` into the JSON editor (invocation "pixi bot") and build. Expose
+Create a custom skill, paste `alexa_model.json` into the JSON editor (invocation "pixie bot") and build. Expose
 the gateway with `tailscale funnel --bg 8001`, set the skill endpoint to `https://<your-host>/alexa`, and put the
 skill ID in `alexa_skill_id.txt`. `venv\Scripts\python test_gateway.py` runs the gateway tests (they really do
 open and close Notepad).

@@ -1,7 +1,7 @@
 {
   "interactionModel": {
     "languageModel": {
-      "invocationName": "pixi bot",
+      "invocationName": "pixie bot",
       "intents": [
         {
           "name": "AMAZON.CancelIntent",
