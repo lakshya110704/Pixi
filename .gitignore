@@ -1,0 +1,10 @@
+__pycache__/
+venv/
+*.onnx
+*.onnx.json
+voices-*.bin
+*.log
+*_backup.py
+alexa_skill_id.txt
+city.txt
+containers.txt

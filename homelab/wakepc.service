@@ -1,0 +1,9 @@
+[Unit]
+Description=Wake PC page
+[Service]
+# your PC's wired MAC address
+Environment=PC_MAC=00:00:00:00:00:00
+ExecStart=/usr/bin/python3 %h/wakepc/wake.py
+Restart=always
+[Install]
+WantedBy=default.target

@@ -1,0 +1,511 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "pixi bot",
+      "intents": [
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.FallbackIntent",
+          "samples": []
+        },
+        {
+          "name": "AskIntent",
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "to {query}",
+            "about {query}",
+            "please {query}",
+            "tell me {query}",
+            "check {query}",
+            "if {query}",
+            "for {query}",
+            "can you tell me {query}",
+            "give me {query}",
+            "i want to know {query}",
+            "i need {query}",
+            "explain {query}",
+            "say {query}",
+            "find out {query}",
+            "{query} please"
+          ]
+        },
+        {
+          "name": "WhatIntent",
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "what {query}"
+          ]
+        },
+        {
+          "name": "WhatsIntent",
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "what's {query}"
+          ]
+        },
+        {
+          "name": "HowIntent",
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "how {query}"
+          ]
+        },
+        {
+          "name": "WhoIntent",
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "who {query}"
+          ]
+        },
+        {
+          "name": "WhyIntent",
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "why {query}"
+          ]
+        },
+        {
+          "name": "CanIntent",
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "can {query}",
+            "can you {query}"
+          ]
+        },
+        {
+          "name": "IsIntent",
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "is {query}"
+          ]
+        },
+        {
+          "name": "DoIntent",
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "do {query}"
+          ]
+        },
+        {
+          "name": "TimeIntent",
+          "samples": [
+            "what time is it",
+            "what's the time",
+            "what is the time",
+            "tell me the time",
+            "the time",
+            "current time",
+            "time"
+          ]
+        },
+        {
+          "name": "HomelabIntent",
+          "samples": [
+            "how is the homelab",
+            "how's the homelab",
+            "how is the homelab doing",
+            "homelab status",
+            "status of the homelab",
+            "check the homelab",
+            "is the homelab ok",
+            "how is the server",
+            "server status"
+          ]
+        },
+        {
+          "name": "GpuIntent",
+          "samples": [
+            "how is the GPU",
+            "how's the GPU",
+            "how busy is the GPU",
+            "check the GPU",
+            "GPU status",
+            "GPU load",
+            "how is the graphics card"
+          ]
+        },
+        {
+          "name": "AMAZON.YesIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NoIntent",
+          "samples": []
+        },
+        {
+          "name": "RestartIntent",
+          "slots": [
+            {
+              "name": "container",
+              "type": "CONTAINER"
+            }
+          ],
+          "samples": [
+            "restart {container}",
+            "restart the {container}",
+            "restart the {container} container",
+            "reboot {container}",
+            "reboot the {container} container",
+            "restart my {container}"
+          ]
+        },
+        {
+          "name": "OpenAppIntent",
+          "slots": [
+            {
+              "name": "app",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "open {app}",
+            "launch {app}",
+            "start {app}",
+            "open up {app}",
+            "open the {app} app",
+            "open {app} on the pc",
+            "launch {app} on the pc"
+          ]
+        },
+        {
+          "name": "VolumeIntent",
+          "slots": [
+            {
+              "name": "level",
+              "type": "AMAZON.NUMBER"
+            }
+          ],
+          "samples": [
+            "set the volume to {level}",
+            "set volume to {level}",
+            "volume {level}",
+            "turn the volume to {level}",
+            "set the pc volume to {level}",
+            "make the volume {level}",
+            "change the volume to {level}"
+          ]
+        },
+        {
+          "name": "LockIntent",
+          "samples": [
+            "lock the pc",
+            "lock my pc",
+            "lock the computer",
+            "lock my computer",
+            "lock it",
+            "lock the screen"
+          ]
+        },
+        {
+          "name": "SleepIntent",
+          "samples": [
+            "put the pc to sleep",
+            "sleep the pc",
+            "put the computer to sleep",
+            "send the pc to sleep",
+            "go to sleep"
+          ]
+        },
+        {
+          "name": "MuteIntent",
+          "samples": [
+            "mute the pc",
+            "mute the volume",
+            "mute",
+            "mute my pc"
+          ]
+        },
+        {
+          "name": "CloseAppIntent",
+          "samples": [
+            "close {app}",
+            "quit {app}",
+            "close the {app} app",
+            "close {app} on the pc",
+            "exit {app}"
+          ],
+          "slots": [
+            {
+              "name": "app",
+              "type": "AMAZON.SearchQuery"
+            }
+          ]
+        },
+        {
+          "name": "BriefingIntent",
+          "samples": [
+            "my daily briefing",
+            "give me my daily briefing",
+            "daily briefing",
+            "brief me",
+            "give me a briefing",
+            "morning briefing"
+          ]
+        },
+        {
+          "name": "PlayPauseIntent",
+          "samples": [
+            "play the music",
+            "pause the music",
+            "play music on the pc",
+            "pause the pc",
+            "pause the video",
+            "resume the music",
+            "play pause"
+          ]
+        },
+        {
+          "name": "NextTrackIntent",
+          "samples": [
+            "next track",
+            "next song",
+            "skip this song",
+            "skip the track",
+            "play the next song"
+          ]
+        },
+        {
+          "name": "PreviousTrackIntent",
+          "samples": [
+            "previous track",
+            "previous song",
+            "go back a song",
+            "play the previous song"
+          ]
+        },
+        {
+          "name": "MinimizeIntent",
+          "slots": [
+            {
+              "name": "app",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "minimize {app}",
+            "minimise {app}",
+            "hide {app}"
+          ]
+        },
+        {
+          "name": "MaximizeIntent",
+          "slots": [
+            {
+              "name": "app",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "maximize {app}",
+            "maximise {app}",
+            "full screen {app}"
+          ]
+        },
+        {
+          "name": "RestoreIntent",
+          "slots": [
+            {
+              "name": "app",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "restore {app}",
+            "bring back {app}"
+          ]
+        },
+        {
+          "name": "SwitchIntent",
+          "slots": [
+            {
+              "name": "app",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "switch to {app}",
+            "go to {app}",
+            "focus on {app}"
+          ]
+        },
+        {
+          "name": "MinimizeWindowIntent",
+          "samples": [
+            "minimize the window",
+            "minimise the window",
+            "minimize this",
+            "minimize this window"
+          ]
+        },
+        {
+          "name": "MaximizeWindowIntent",
+          "samples": [
+            "maximize the window",
+            "maximise the window",
+            "maximize this",
+            "make this full screen"
+          ]
+        },
+        {
+          "name": "ShowDesktopIntent",
+          "samples": [
+            "show the desktop",
+            "show desktop",
+            "minimize everything",
+            "minimize all windows",
+            "hide all windows"
+          ]
+        },
+        {
+          "name": "GoogleIntent",
+          "slots": [
+            {
+              "name": "app",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "search google for {app}",
+            "google {app}",
+            "search for {app}"
+          ]
+        },
+        {
+          "name": "YouTubeIntent",
+          "slots": [
+            {
+              "name": "app",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "search youtube for {app}",
+            "youtube {app}",
+            "find {app} on youtube"
+          ]
+        },
+        {
+          "name": "SpotifyIntent",
+          "slots": [
+            {
+              "name": "app",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "search spotify for {app}",
+            "find {app} on spotify"
+          ]
+        }
+      ],
+      "types": [
+        {
+          "name": "CONTAINER",
+          "values": [
+            {
+              "id": "diun",
+              "name": {
+                "value": "diun",
+                "synonyms": [
+                  "dye un",
+                  "die un",
+                  "d i u n",
+                  "diune"
+                ]
+              }
+            },
+            {
+              "id": "pihole",
+              "name": {
+                "value": "pihole",
+                "synonyms": [
+                  "pi hole",
+                  "pie hole",
+                  "pi-hole",
+                  "pi hold"
+                ]
+              }
+            },
+            {
+              "id": "uptime-kuma",
+              "name": {
+                "value": "uptime kuma",
+                "synonyms": [
+                  "kuma",
+                  "uptime kumar",
+                  "uptime kuuma"
+                ]
+              }
+            },
+            {
+              "id": "portainer",
+              "name": {
+                "value": "portainer",
+                "synonyms": [
+                  "port ainer",
+                  "porter"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

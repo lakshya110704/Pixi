@@ -1,0 +1,411 @@
+import urllib.parse
+import contextvars
+import numpy as np
+import json, threading, asyncio, datetime, subprocess, io, tempfile, wave, os, re, time, urllib.parse
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, Response
+from faster_whisper import WhisperModel
+import soundfile as sf
+from kokoro_onnx import Kokoro
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MODEL = os.environ.get("PIXI_MODEL", "qwen3:8b")
+SYSTEM = ("You are Pixi, a witty, concise voice assistant. Replies are spoken aloud: "
+          "1-3 short sentences, no markdown, no lists, no emojis. Use the tools for questions about "
+          "the homelab server, the PC's GPU, or the time; summarize their output in plain speech. "
+          "Live facts change: ALWAYS call the tool again for every such question and never reuse a time or number from an earlier reply. "
+          "You can also control playback, open and close apps, move windows around, search Google, YouTube or Spotify (you cannot see the results, so never guess them; you have no news, scores or prices), give a daily briefing, lock the PC, set its volume, and (after the user confirms) sleep the PC or restart a homelab container. "
+          "Only say an action is done if the tool result says so; if it says NOT DONE YET, ask the user to say yes to confirm and wait.")
+
+
+def _run(cmd):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    return ((r.stdout or "") + (r.stderr or "")).strip()[:1500]
+
+
+# Read-only tools with fixed commands. The model never chooses a command, only which tool.
+SSH_HOST = os.environ.get("PIXI_SSH_HOST", "homelab")  # ssh alias of an always-on Linux box running Docker
+TOOL_IMPL = {
+    "homelab_status": ("Uptime, disk, memory and running Docker containers on the homelab server",
+        lambda: _run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", SSH_HOST,
+                      "uptime -p; df -h / | tail -1; free -h | sed -n 2p; docker ps --format '{{.Names}}: {{.Status}}'"])),
+    "gpu_status": ("Load, memory and temperature of this PC's GPU",
+        lambda: _run(["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+                      "--format=csv,noheader"])),
+    "current_time": ("Current local date and time",
+        lambda: datetime.datetime.now().strftime("%A %d %B %Y, %I:%M %p")),
+}
+def _media(action):
+    """Press the keyboard's media key; Windows sends it to whatever is playing."""
+    import ctypes
+    key = {"play_pause": 0xB3, "next": 0xB0, "previous": 0xB1}[action]
+    ctypes.windll.user32.keybd_event(key, 0, 1, 0)
+    ctypes.windll.user32.keybd_event(key, 0, 3, 0)
+    return {"play_pause": "Toggled play and pause.", "next": "Skipped to the next track.", "previous": "Went to the previous track."}[action]
+
+
+def _window(action, name=""):
+    return _run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(HERE, "window.ps1"), "-Verb", str(action), "-Name", str(name)[:80]])
+
+
+SEARCH_URLS = {"google": "https://www.google.com/search?q=", "youtube": "https://www.youtube.com/results?search_query=",
+               "spotify": "spotify:search:"}
+
+
+def _search(query, site="google"):
+    """Open a search on the PC. The site is picked from a fixed list and the words are URL-encoded, so speech can't become a command."""
+    site = str(site).lower()
+    os.startfile(SEARCH_URLS[site] + urllib.parse.quote(str(query)[:200], safe=""))
+    return f"Searched {site} for {query}."
+
+
+def _weather():
+    """Today's weather for the city named in city.txt (that name is all that gets sent out). No file, no lookup."""
+    path = os.path.join(HERE, "city.txt")
+    if not os.path.exists(path):
+        return "Weather: no city set."
+    city = open(path, encoding="utf-8-sig").read().strip()
+    try:
+        place = httpx.get("https://geocoding-api.open-meteo.com/v1/search", params={"name": city, "count": 1}, timeout=3).json()["results"][0]
+        d = httpx.get("https://api.open-meteo.com/v1/forecast", timeout=3, params={
+            "latitude": place["latitude"], "longitude": place["longitude"], "timezone": "auto", "forecast_days": 1,
+            "current": "temperature_2m,weather_code", "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max"}).json()
+        day = d["daily"]
+        code = d["current"]["weather_code"]  # WMO code; without it the model invents "sunny"
+        sky = next(w for top, w in ((1, "clear sky"), (3, "cloudy"), (48, "fog or haze"), (67, "rain"), (77, "snow"), (82, "rain showers"), (99, "thunderstorms")) if code <= top)
+        return (f"Weather in {city}: {sky}, {d['current']['temperature_2m']} C now, high {day['temperature_2m_max'][0]}, "
+                f"low {day['temperature_2m_min'][0]}, rain chance {day['precipitation_probability_max'][0]} percent.")
+    except Exception:
+        return "Weather: lookup failed."
+
+
+def _briefing():
+    return "\n".join([TOOL_IMPL["current_time"][1](), _weather(),
+                      "Homelab: " + TOOL_IMPL["homelab_status"][1](), "GPU: " + TOOL_IMPL["gpu_status"][1]()])
+
+
+TOOL_IMPL["daily_briefing"] = ("Daily briefing: date, weather, homelab and GPU in one go. Summarise in at most four short sentences", _briefing)
+TOOL_IMPL["weather"] = ("Today's weather at home", _weather)
+TOOL_LABEL = {"homelab_status": "homelab", "gpu_status": "GPU", "current_time": "clock", "daily_briefing": "briefing", "weather": "weather"}
+current_tool = ""  # what is running right now, polled by the page; shortcut: one global, fine for one user at a time
+used_tools = contextvars.ContextVar("used_tools", default=None)
+TOOLS = [{"type": "function", "function": {"name": n, "description": d,
+          "parameters": {"type": "object", "properties": {}}}} for n, (d, _) in TOOL_IMPL.items()]
+
+# ---- Actions: fixed, named, validated. Risky ones need a spoken "yes" that CODE checks (see PENDING), not the model.
+# containers.txt (one name per line, not in git) lists what may be restarted by voice. Leave databases out.
+_list = os.path.join(HERE, "containers.txt")
+ALLOWED_CONTAINERS = (tuple(open(_list, encoding="utf-8-sig").read().split()) if os.path.exists(_list)
+                      else ("pihole", "portainer", "uptime-kuma"))
+
+
+def _lock():
+    subprocess.Popen(["rundll32.exe", "user32.dll,LockWorkStation"])
+    return "The PC is locked."
+
+
+def _sleep():  # delayed so the spoken reply can finish first; shortcut: plain sleep, hibernates instead if Windows hibernate is on
+    threading.Timer(10, lambda: subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"])).start()
+    return "The PC will go to sleep in a few seconds."
+
+
+def _volume(level):
+    """Set speaker volume 0-100 (0 mutes) with pycaw. Runs in a worker thread, so COM must be initialised there."""
+    import comtypes
+    from pycaw.pycaw import AudioUtilities
+    level = int(level)
+    if not 0 <= level <= 100:
+        raise ValueError("level must be 0 to 100")
+    comtypes.CoInitialize()
+    try:
+        vol = AudioUtilities.GetSpeakers().EndpointVolume
+        was = round(vol.GetMasterVolumeLevelScalar() * 100)
+        vol.SetMute(0, None)
+        vol.SetMasterVolumeLevelScalar(level / 100, None)
+        if level == 0:
+            vol.SetMute(1, None)
+        return f"Volume was {was} percent, now {level} percent."
+    finally:
+        comtypes.CoUninitialize()
+
+
+# Websites opened in Chrome by name. A fixed list: speech never becomes a URL. Add a line to add a site.
+SITES = {"netflix": "https://www.netflix.com", "hotstar": "https://www.hotstar.com", "jiohotstar": "https://www.hotstar.com",
+         "primevideo": "https://www.primevideo.com", "amazonprime": "https://www.primevideo.com", "sonyliv": "https://www.sonyliv.com",
+         "zee5": "https://www.zee5.com", "youtube": "https://www.youtube.com", "gmail": "https://mail.google.com",
+         "whatsappweb": "https://web.whatsapp.com", "github": "https://github.com"}
+
+
+def _site(name):
+    """'Hot star on Chrome' -> 'hotstar'."""
+    return re.sub(r"\b(on|in)\s+(google\s+)?chrome\b|[^a-z0-9]", "", str(name).lower())
+
+
+def _open_app(name):
+    if _site(name) in SITES:
+        os.startfile("chrome.exe", "open", SITES[_site(name)])
+        return f"Opened {name} in Chrome."
+    # Looks the name up in the PC's own list of installed apps (Get-StartApps), so no per-app script is needed. Names only, never paths or commands.
+    return _run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(HERE, "open_app.ps1"), "-Name", str(name)[:80]])
+
+
+def _restart(name):
+    if name not in ALLOWED_CONTAINERS:
+        raise ValueError("container not allowed")
+    return _run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", SSH_HOST, f"docker restart {name}"]) and f"Restarted {name}."
+
+
+# name -> (function, needs spoken confirmation, label shown/spoken when asking)
+ACTIONS = {
+    "open_app": (_open_app, False, lambda a: f"open {a.get('name')}"),
+    "media": (_media, False, lambda a: "control playback"),
+    "search": (_search, False, lambda a: f"search for {a.get('query')}"),
+    "window": (_window, False, lambda a: f"{a.get('action')} {a.get('name', 'the window')}"),
+    "lock_pc": (_lock, False, lambda a: "lock the PC"),
+    "sleep_pc": (_sleep, True, lambda a: "put the PC to sleep"),
+    "set_volume": (_volume, False, lambda a: f"set the volume to {a.get('level')}"),
+    "restart_container": (_restart, True, lambda a: f"restart {a.get('name')}"),
+}
+def _fn(name, desc, props=None, req=None):
+    return {"type": "function", "function": {"name": name, "description": desc, "parameters": {
+        "type": "object", "properties": props or {}, "required": req or []}}}
+TOOLS += [
+    _fn("open_app", "Open an installed app or a website (Netflix, Hotstar, Prime Video, YouTube, Gmail) on the home PC by name", {"name": {"type": "string"}}, ["name"]),
+    _fn("media", "Control music or video playing on the home PC", {"action": {"type": "string", "enum": ["play_pause", "next", "previous"]}}, ["action"]),
+    _fn("search", "Open a search on the home PC, in Google, YouTube or Spotify", {"query": {"type": "string"}, "site": {"type": "string", "enum": list(SEARCH_URLS)}}, ["query"]),
+    _fn("window", "Close, minimize, maximize, restore or switch to a window on the home PC, or show the desktop. Leave name empty for the window in front",
+        {"action": {"type": "string", "enum": ["close", "minimize", "maximize", "restore", "switch", "show_desktop"]}, "name": {"type": "string"}}, ["action"]),
+    _fn("lock_pc", "Lock the home PC's screen"),
+    _fn("sleep_pc", "Put the home PC to sleep (needs user confirmation)"),
+    _fn("set_volume", "Set the home PC speaker volume from 0 to 100; 0 mutes", {"level": {"type": "integer"}}, ["level"]),
+    _fn("restart_container", "Restart a Docker container on the homelab (needs user confirmation)",
+        {"name": {"type": "string", "enum": list(ALLOWED_CONTAINERS)}}, ["name"]),
+]
+TOOL_LABEL.update({"media": "media", "window": "window", "search": "search", "open_app": "app", "lock_pc": "lock", "sleep_pc": "sleep", "set_volume": "volume", "restart_container": "restart"})
+PENDING = {"name": None, "args": {}, "at": 0.0}
+CONFIRM_SECS = 30
+YES = re.compile(r"^\W*(yes|yeah|yep|yup|sure|confirm|confirmed|do it|go ahead|please do|affirmative)\b", re.I)
+NO = re.compile(r"^\W*(no|nope|cancel|stop|don'?t|never ?mind|abort)\b", re.I)
+
+import glob, sys
+for d in glob.glob(os.path.join(sys.prefix, "Lib", "site-packages", "nvidia", "*", "bin")):
+    os.add_dll_directory(d)  # pip-installed cublas/cudnn DLLs
+    os.environ["PATH"] = d + os.pathsep + os.environ["PATH"]
+try:
+    stt = WhisperModel("small.en", device="cuda", compute_type="float16")
+    list(stt.transcribe(np.zeros(16000, dtype=np.float32), language="en")[0])  # forces CUDA libs to load now, not on first request
+except Exception as e:  # shortcut: silent CPU fallback, check server.log for this line if STT feels slow
+    print("CUDA whisper failed, using CPU:", e)
+    stt = WhisperModel("small.en", device="cpu", compute_type="int8")
+tts = Kokoro(os.path.join(HERE, "kokoro-v1.0.onnx"), os.path.join(HERE, "voices-v1.0.bin"))
+VOICE = "af_bella"  # shortcut: CPU TTS (~1 s per 8 s of speech), old Piper voice is in server_piper_backup.py
+# Whisper hears "hey Pixi" in many spellings; shortcut: regex list, add variants here if it misses
+WAKE = re.compile(r"^\W*(?:hey|hay|hi|a|ay)\W+(?:pixi|pixie|pixy|pixey|pix\s?e|picsy)\b\W*", re.I)
+FOLLOW_UP_SECS = 10  # after a reply, next utterance needs no wake word for this long
+awake_until = 0.0
+history = []  # shortcut: one shared conversation for all devices, add per-device sessions if needed
+app = FastAPI()
+
+
+@app.middleware("http")
+async def same_origin_only(request: Request, call_next):
+    """A browser on this network must not let some other website send commands: its Origin won't match our address."""
+    origin = request.headers.get("origin")
+    if request.method == "POST" and origin and urllib.parse.urlparse(origin).netloc != request.headers.get("host"):
+        return Response("cross-site request refused", status_code=403)
+    return await call_next(request)
+
+
+@app.get("/")
+def index():
+    return FileResponse(os.path.join(HERE, "index.html"), headers={"Cache-Control": "no-store"})  # or phones keep showing an old page
+
+
+@app.on_event("startup")
+async def warm_up():
+    try:
+        async with httpx.AsyncClient(timeout=120) as c:
+            await c.post("http://127.0.0.1:11434/api/chat", json={"model": MODEL, "stream": False, "think": False, "keep_alive": "24h",
+                                                                   "messages": [{"role": "user", "content": "hi"}]})
+    except Exception as e:
+        print("warm-up failed:", e, flush=True)
+
+
+@app.get("/status")  # must come before the /{name} catch-all below
+def status():
+    return {"tool": TOOL_LABEL.get(current_tool, "")}
+
+
+ICONS = ("apple-touch-icon.png", "icon-192.png", "icon-512.png")
+
+
+@app.get("/{name}")
+def asset(name: str):
+    """App icon and install manifest, so the page installs like an app. Only these exact names are served."""
+    if name == "manifest.webmanifest":
+        return FileResponse(os.path.join(HERE, "icons", name), media_type="application/manifest+json")
+    if name in ICONS:
+        return FileResponse(os.path.join(HERE, "icons", name), media_type="image/png")
+    return Response(status_code=404)
+
+
+@app.post("/ask")
+async def ask(request: Request, wake: int = 0):
+    global awake_until
+    ct = request.headers.get("content-type", "")
+    if ct.startswith("multipart"):  # browser page and Shortcut "Form": take the first file part, whatever its key
+        form = await request.form()
+        part = next((v for v in form.values() if hasattr(v, "read")), None)
+        data = await part.read() if part else b""
+    else:  # Shortcut "File" body: raw audio bytes
+        data = await request.body()
+    print(f"ask: content-type={ct!r} bytes={len(data)}", flush=True)
+    if not data:
+        return Response("no audio received", status_code=400)
+    with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as f:
+        f.write(data)
+    try:
+        segs, _ = stt.transcribe(f.name, language="en", vad_filter=True)
+        heard = " ".join(s.text.strip() for s in segs).strip()
+    finally:
+        os.unlink(f.name)
+    print(f"heard (wake={wake}): {heard!r}", flush=True)
+    if not heard:
+        return Response(status_code=204)
+    return await respond(heard, wake)
+
+
+async def think(heard: str) -> str:
+    """Question text in, answer text out (runs tools). Shared by voice routes and the Alexa gateway."""
+    if PENDING["name"]:  # an action is waiting for "yes": CODE decides, the model never gets to confirm for the user
+        p = dict(PENDING)
+        PENDING["name"] = None
+        if time.time() - p["at"] < CONFIRM_SECS:
+            if YES.match(heard):
+                try:
+                    out = await asyncio.to_thread(ACTIONS[p["name"]][0], **p["args"])
+                except Exception as e:
+                    out = f"Sorry, that failed: {e}"
+                print(f"confirmed action {p['name']} {p['args']}: {out[:200]!r}", flush=True)
+                return out or "Done."
+            if NO.match(heard):
+                return "Okay, cancelled."
+    history.append({"role": "user", "content": heard})
+    del history[:-12]
+    msgs = [{"role": "system", "content": SYSTEM}] + history
+    used_tool = False
+    asked = None  # confirmation question written by code, so the spoken question always names the exact action pending
+    global current_tool
+    used_tools.set([])
+    async with httpx.AsyncClient(timeout=120) as c:
+        for _ in range(3):  # model may call a tool, read the result, then answer
+            r = await c.post("http://127.0.0.1:11434/api/chat", json={
+                "model": MODEL, "stream": False, "think": False, "messages": msgs, "tools": TOOLS,
+                "keep_alive": "24h"})  # a cold model takes 10+ s to load, longer than Alexa will wait
+            r.raise_for_status()
+            m = r.json()["message"]
+            if not m.get("tool_calls"):
+                break
+            msgs.append(m)
+            used_tool = True
+            for call in m["tool_calls"]:
+                name = call["function"]["name"]
+                used_tools.get().append(name)
+                current_tool = name
+                args = call["function"].get("arguments") or {}
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except ValueError:
+                        args = {}
+                try:
+                    if name in ACTIONS:
+                        fn, needs_confirm, label = ACTIONS[name]
+                        if name == "restart_container" and args.get("name") not in ALLOWED_CONTAINERS:
+                            out = "That container is not on the allowed list."
+                        elif needs_confirm:
+                            PENDING.update(name=name, args=args, at=time.time())
+                            asked = f"Are you sure you want to {label(args)}? Say yes to confirm."
+                            out = f"NOT DONE YET. Ask the user to say yes to {label(args)}. Do not say it is done."
+                        else:
+                            out = await asyncio.to_thread(fn, **args)
+                            if name == "search":  # the model can't see the results page and will invent them
+                                asked = out + " The results are on your PC screen."
+                    elif name in TOOL_IMPL:
+                        out = await asyncio.to_thread(TOOL_IMPL[name][1])
+                    else:
+                        out = "unknown tool"
+                except Exception as e:
+                    out = f"tool failed: {e}"
+                print(f"action/tool {name} {args}", flush=True)
+                current_tool = ""
+                print(f"tool {name}: {out[:200]!r}", flush=True)
+                msgs.append({"role": "tool", "tool_name": name, "content": out})
+    reply = asked or m["content"].strip() or "Sorry, I got tangled up. Try again."
+    if used_tool:  # live facts go stale: keep them out of history so the model cannot copy an old time or number
+        history.pop()
+    else:
+        history.append({"role": "assistant", "content": reply})
+    return reply
+
+
+async def respond(heard: str, wake: int):
+    global awake_until
+    if wake:  # hands-free: only act on "hey Pixi ..." or a follow-up inside the window
+        m = WAKE.match(heard)
+        if m:
+            heard = heard[m.end():].strip()
+        elif time.time() >= awake_until:
+            return Response(status_code=204)
+        awake_until = time.time() + FOLLOW_UP_SECS
+    if not heard:
+        reply = "Yeah?"
+    else:
+        reply = await think(heard)
+    if wake:
+        awake_until = time.time() + FOLLOW_UP_SECS
+    buf = io.BytesIO()
+    samples, rate = tts.create(reply, voice=VOICE, speed=1.0, lang="en-us")
+    rms = float(np.sqrt(np.mean(samples ** 2))) or 1.0
+    samples = np.tanh(samples * (0.2 / rms))  # Kokoro is quiet: lift to ~-14 dB RMS, tanh soft-limits the peaks
+    f = int(rate * 0.015)  # 15 ms fades stop clicks; silence padding lets iOS/Siri switch audio route before and after speech
+    samples[:f] *= np.linspace(0, 1, f)
+    samples[-f:] *= np.linspace(1, 0, f)
+    samples = np.concatenate([np.zeros(int(rate * 0.6)), samples, np.zeros(int(rate * 1.5))]).astype(np.float32)
+    sf.write(buf, samples, rate, format="WAV", subtype="PCM_16")
+    q = urllib.parse.quote
+    return Response(buf.getvalue(), media_type="audio/wav",
+                    headers={"X-Heard": q(heard), "X-Reply": q(reply),
+                             "X-Tools": ",".join(TOOL_LABEL.get(t, t) for t in dict.fromkeys(used_tools.get() or []))})
+
+
+@app.post("/say")
+async def say(request: Request):
+    """Text in, spoken reply out. For the iPhone Shortcut using Dictate Text (iOS ends it on a pause)."""
+    ct = request.headers.get("content-type", "")
+    if ct.startswith("multipart") or ct.startswith("application/x-www-form-urlencoded"):
+        form = await request.form()
+        text = str(next(iter(form.values()), ""))
+    else:
+        text = (await request.body()).decode("utf-8", "ignore")
+    text = text.strip()
+    print(f"say: {text!r}", flush=True)
+    if not text:
+        return Response("no text received", status_code=400)
+    return await respond(text, 0)
+
+
+@app.post("/reset")
+def reset():
+    history.clear()
+    return {"ok": True}
+
+
+@app.post("/think")
+async def think_route(request: Request):
+    """Text in, text out, for the Alexa gateway. Only reachable on this machine/tailnet: the public gateway calls it locally."""
+    text = (await request.body()).decode("utf-8", "ignore").strip()
+    print(f"think: {text!r}", flush=True)
+    return {"reply": await think(text) if text else ""}
+

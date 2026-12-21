@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#04070d">
+<meta name="apple-mobile-web-app-title" content="Pixi">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<title>Pixi</title>
+<style>
+html{height:100%}body{margin:0;min-height:100%;background:#04070d;color:#9fe8ff;font:16px ui-monospace,Menlo,monospace}
+body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;padding:24px;box-sizing:border-box}
+#orb{flex-shrink:0;width:200px;height:200px;border-radius:50%;border:0;cursor:pointer;color:#04070d;font:600 15px inherit;letter-spacing:.2em;
+ background:radial-gradient(circle at 35% 30%,#d8f8ff,#27c6ff 55%,#0a4d7a);box-shadow:0 0 60px #27c6ff88;transition:.2s;-webkit-tap-highlight-color:transparent}
+#orb.rec{background:radial-gradient(circle at 35% 30%,#ffe0e0,#ff4d5e 55%,#7a0a1c);box-shadow:0 0 90px #ff4d5eaa;animation:p 1s infinite}
+#orb.busy{opacity:.55;animation:p 1.6s infinite}
+@keyframes p{50%{transform:scale(1.07)}}
+#log{width:100%;max-width:520px;min-height:120px;line-height:1.5;white-space:pre-wrap}
+#hf{flex-shrink:0;background:none;border:1px solid #27c6ff66;color:#9fe8ff;padding:10px 18px;border-radius:20px;font:inherit;cursor:pointer}
+.u{color:#6b8794}.j{color:#9fe8ff}
+</style></head><body>
+<button id="orb">TAP</button>
+<button id="hf">HANDS-FREE: OFF</button>
+<div id="log"></div>
+<audio id="out" playsinline></audio>
+<script>
+const orb=document.getElementById('orb'),log=document.getElementById('log'),out=document.getElementById('out');
+let rec,chunks=[],stream,state='idle';
+const say=(cls,t)=>{const d=document.createElement('div');d.className=cls;d.textContent=t;log.append(d);const c=[...log.children].filter(x=>x.textContent.startsWith('> '));if(c.length>3)while(log.firstChild!==c[c.length-3])log.firstChild.remove();d.scrollIntoView()};
+let poll;
+const set=(s,label)=>{state=s;orb.className=s==='rec'?'rec':s==='busy'?'busy':'';orb.textContent=label;
+  clearInterval(poll);
+  if(label==='THINKING')poll=setInterval(async()=>{try{const t=(await (await fetch('/status')).json()).tool;
+    if(t&&orb.textContent==='THINKING'||t&&orb.textContent.startsWith('CHECKING'))orb.textContent='CHECKING '+t.toUpperCase()}catch(e){}},400)};
+async function start(){
+  out.src='data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';out.play().catch(()=>{}); // unlocks iOS audio playback
+  try{stream=await navigator.mediaDevices.getUserMedia({audio:true})}catch(e){say('u','Mic blocked: '+e.message+' (needs https)');return}
+  rec=new MediaRecorder(stream);chunks=[];
+  rec.ondataavailable=e=>chunks.push(e.data);
+  rec.onstop=send;rec.start();set('rec','LISTENING');
+}
+async function play(r){
+  const heard=decodeURIComponent(r.headers.get('X-Heard'));
+  if(heard)say('u','> '+heard);
+  const tools=r.headers.get('X-Tools');if(tools)say('u','· checked: '+tools.replace(/,/g,', '));
+  say('j',decodeURIComponent(r.headers.get('X-Reply')));
+  out.src=URL.createObjectURL(await r.blob());set('busy','SPEAKING');
+  out.onended=()=>{busy=false;set('idle',hf?'HEY PIXI':'TAP')};await out.play();
+}
+async function send(){
+  stream.getTracks().forEach(t=>t.stop());set('busy','THINKING');
+  const fd=new FormData();fd.append('audio',new Blob(chunks,{type:rec.mimeType}),'a');
+  try{
+    const r=await fetch('/ask',{method:'POST',body:fd});
+    if(r.status===204){say('u','(heard nothing)');return set('idle','TAP')}
+    if(!r.ok)throw new Error(r.status);
+    await play(r);
+  }catch(e){say('u','Error: '+e.message);set('idle','TAP')}
+}
+// hands-free: PCM ring buffer + energy VAD; every utterance goes to the PC, which only answers after "hey Pixi"
+let hf=false,busy=false,ctx,proc,ring=[],seg=null,quiet=0,lock;
+const LOUD=0.02,QUIET_CHUNKS=11,MIN_CHUNKS=6,MAX_CHUNKS=180; // chunk = 4096 samples, ~85ms
+function wav(chunks,rate){
+  const n=chunks.reduce((a,c)=>a+c.length,0),v=new DataView(new ArrayBuffer(44+n*2));
+  const w=(o,s)=>[...s].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));
+  w(0,'RIFF');v.setUint32(4,36+n*2,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,n*2,true);
+  let o=44;for(const c of chunks)for(const x of c){v.setInt16(o,Math.max(-1,Math.min(1,x))*32767,true);o+=2}
+  return new Blob([v],{type:'audio/wav'});
+}
+async function utterance(chunks){
+  busy=true;set('busy','THINKING');
+  const fd=new FormData();fd.append('audio',wav(chunks,ctx.sampleRate),'a.wav');
+  try{
+    const r=await fetch('/ask?wake=1',{method:'POST',body:fd});
+    if(r.status===204){busy=false;return set('idle','HEY PIXI')}
+    if(!r.ok)throw new Error(r.status);
+    await play(r);
+  }catch(e){say('u','Error: '+e.message);busy=false;set('idle','HEY PIXI')}
+}
+function onAudio(e){
+  if(busy)return;
+  const d=new Float32Array(e.inputBuffer.getChannelData(0));
+  let s=0;for(const x of d)s+=x*x;const loud=Math.sqrt(s/d.length)>LOUD;
+  if(!seg){ring.push(d);if(ring.length>5)ring.shift();if(loud){seg=[...ring];quiet=0;set('rec','HEARING')}return}
+  seg.push(d);quiet=loud?0:quiet+1;
+  if(quiet>=QUIET_CHUNKS||seg.length>MAX_CHUNKS){
+    const done=seg;seg=null;ring=[];
+    done.length-quiet>=MIN_CHUNKS?utterance(done):set('idle','HEY PIXI');
+  }
+}
+async function startHF(){
+  out.src='data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';out.play().catch(()=>{});
+  try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})}catch(e){say('u','Mic blocked: '+e.message);return}
+  ctx=new AudioContext();const src=ctx.createMediaStreamSource(stream);
+  proc=ctx.createScriptProcessor(4096,1,1);proc.onaudioprocess=onAudio;src.connect(proc);proc.connect(ctx.destination);
+  try{lock=await navigator.wakeLock.request('screen')}catch(e){} // keeps the phone awake; iOS stops listening if the page is hidden
+  hf=true;busy=false;seg=null;ring=[];hfb.textContent='HANDS-FREE: ON';set('idle','HEY PIXI');
+}
+function stopHF(){
+  hf=false;proc.disconnect();ctx.close();stream.getTracks().forEach(t=>t.stop());lock&&lock.release();
+  hfb.textContent='HANDS-FREE: OFF';set('idle','TAP');
+}
+const hfb=document.getElementById('hf');
+hfb.onclick=()=>hf?stopHF():startHF();
+orb.onclick=()=>{if(hf)return;state==='idle'?start():state==='rec'&&rec.stop()};
+</script></body></html>
