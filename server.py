@@ -16,7 +16,7 @@ SYSTEM = ("You are Pixi, a witty, concise voice assistant. Replies are spoken al
           "the homelab server, the PC's GPU, or the time; summarize their output in plain speech. "
           "Live facts change: ALWAYS call the tool again for every such question and never reuse a time or number from an earlier reply. "
           "You can also control playback, open and close apps, move windows around, search Google, YouTube or Spotify (you cannot see the results, so never guess them; you have no news, scores or prices), give a daily briefing, lock the PC, set its volume, and (after the user confirms) sleep the PC or restart a homelab container. "
-          "For any other job on the PC that no tool covers, call run_task with ONE PowerShell command; the user must say yes before it runs. You can also mute or unmute the PC, report PC health (CPU, memory, disk), and save or read short notes. Only say an action is done if the tool result says so; if it says NOT DONE YET, ask the user to say yes to confirm and wait.")
+          "To make a PowerPoint slide use make_slide, never open_app. For any other job on the PC that no tool covers, call run_task with ONE PowerShell command; the user must say yes before it runs. You can also mute or unmute the PC, report PC health (CPU, memory, disk), and save or read short notes. Only say an action is done if the tool result says so; if it says NOT DONE YET, ask the user to say yes to confirm and wait.")
 
 
 def _run(cmd):
@@ -199,6 +199,11 @@ def _restart(name):
     return _run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", SSH_HOST, f"docker restart {name}"]) and f"Restarted {name}."
 
 
+def _make_slide(title, body=""):
+    return _run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(HERE, "make_slide.ps1"),
+                 "-Title", str(title)[:200], "-Body", str(body)[:600]])
+
+
 def _run_task(command):
     """Run one PowerShell command as the signed-in user. Only reachable through the spoken-yes check in think(), never directly."""
     command = str(command).strip()
@@ -221,6 +226,7 @@ ACTIONS = {
     "set_volume": (_volume, False, lambda a: f"set the volume to {a.get('level')}"),
     "mute": (_mute, False, lambda a: f"{a.get('state')} the PC"),
     "add_note": (_add_note, False, lambda a: "save a note"),
+    "make_slide": (_make_slide, False, lambda a: f"add a slide {a.get('title')}"),
     "run_task": (_run_task, True, lambda a: f"run this command: {a.get('command')}"),
     "restart_container": (_restart, True, lambda a: f"restart {a.get('name')}"),
 }
@@ -238,11 +244,12 @@ TOOLS += [
     _fn("set_volume", "Set the home PC speaker volume from 0 to 100; 0 mutes", {"level": {"type": "integer"}}, ["level"]),
     _fn("mute", "Mute or unmute the home PC speakers", {"state": {"type": "string", "enum": ["mute", "unmute"]}}, ["state"]),
     _fn("add_note", "Save a short note the user dictates, such as a reminder or shopping item", {"text": {"type": "string"}}, ["text"]),
+    _fn("make_slide", "Add a slide to a PowerPoint presentation on the home PC (starts PowerPoint and a new presentation if none is open). Use for any request to make or add a slide", {"title": {"type": "string"}, "body": {"type": "string"}}, ["title"]),
     _fn("run_task", "Run one PowerShell command on the home PC when no other tool fits (needs user confirmation). Never use it for things another tool does", {"command": {"type": "string"}}, ["command"]),
     _fn("restart_container", "Restart a Docker container on the homelab (needs user confirmation)",
         {"name": {"type": "string", "enum": list(ALLOWED_CONTAINERS)}}, ["name"]),
 ]
-TOOL_LABEL.update({"media": "media", "window": "window", "search": "search", "open_app": "app", "lock_pc": "lock", "sleep_pc": "sleep", "set_volume": "volume", "mute": "mute", "add_note": "notes", "run_task": "task", "restart_container": "restart"})
+TOOL_LABEL.update({"media": "media", "window": "window", "search": "search", "open_app": "app", "lock_pc": "lock", "sleep_pc": "sleep", "set_volume": "volume", "mute": "mute", "add_note": "notes", "make_slide": "slide", "run_task": "task", "restart_container": "restart"})
 CAN_DO = re.compile(r"^\W*(?:(?:hey|hi)\W+)?(?:what|which)\b.{0,25}\b(?:can|could) you do\b|^\W*(?:what are|list) your (?:abilities|skills|features|commands)|^\W*help\W*$", re.I)
 NOTE = re.compile(r"^\W*(?:(?:please\s+)?(?:take|make|add|save)\s+(?:a\s+)?note|note(?:\s+down)?|remember|remind me)\b(?:\s+(?:that|to))?\W*(.*)$", re.I | re.S)
 CAN_DO_REPLY = ("I can open apps and sites, search, control playback, volume and windows, lock the PC, "
