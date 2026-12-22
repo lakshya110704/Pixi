@@ -200,10 +200,6 @@ except Exception as e:  # shortcut: silent CPU fallback, check server.log for th
     stt = WhisperModel("small.en", device="cpu", compute_type="int8")
 tts = Kokoro(os.path.join(HERE, "kokoro-v1.0.onnx"), os.path.join(HERE, "voices-v1.0.bin"))
 VOICE = "af_bella"  # shortcut: CPU TTS (~1 s per 8 s of speech), old Piper voice is in server_piper_backup.py
-# Whisper hears "hey Pixi" in many spellings; shortcut: regex list, add variants here if it misses
-WAKE = re.compile(r"^\W*(?:hey|hay|hi|a|ay)\W+(?:pixi|pixie|pixy|pixey|pix\s?e|picsy)\b\W*", re.I)
-FOLLOW_UP_SECS = 10  # after a reply, next utterance needs no wake word for this long
-awake_until = 0.0
 history = []  # shortcut: one shared conversation for all devices, add per-device sessions if needed
 app = FastAPI()
 
@@ -251,8 +247,7 @@ def asset(name: str):
 
 
 @app.post("/ask")
-async def ask(request: Request, wake: int = 0):
-    global awake_until
+async def ask(request: Request):
     ct = request.headers.get("content-type", "")
     if ct.startswith("multipart"):  # browser page and Shortcut "Form": take the first file part, whatever its key
         form = await request.form()
@@ -270,10 +265,10 @@ async def ask(request: Request, wake: int = 0):
         heard = " ".join(s.text.strip() for s in segs).strip()
     finally:
         os.unlink(f.name)
-    print(f"heard (wake={wake}): {heard!r}", flush=True)
+    print(f"heard: {heard!r}", flush=True)
     if not heard:
         return Response(status_code=204)
-    return await respond(heard, wake)
+    return await respond(heard)
 
 
 async def think(heard: str) -> str:
@@ -350,21 +345,11 @@ async def think(heard: str) -> str:
     return reply
 
 
-async def respond(heard: str, wake: int):
-    global awake_until
-    if wake:  # hands-free: only act on "hey Pixi ..." or a follow-up inside the window
-        m = WAKE.match(heard)
-        if m:
-            heard = heard[m.end():].strip()
-        elif time.time() >= awake_until:
-            return Response(status_code=204)
-        awake_until = time.time() + FOLLOW_UP_SECS
+async def respond(heard: str):
     if not heard:
         reply = "Yeah?"
     else:
         reply = await think(heard)
-    if wake:
-        awake_until = time.time() + FOLLOW_UP_SECS
     buf = io.BytesIO()
     samples, rate = tts.create(reply, voice=VOICE, speed=1.0, lang="en-us")
     rms = float(np.sqrt(np.mean(samples ** 2))) or 1.0
@@ -393,7 +378,7 @@ async def say(request: Request):
     print(f"say: {text!r}", flush=True)
     if not text:
         return Response("no text received", status_code=400)
-    return await respond(text, 0)
+    return await respond(text)
 
 
 @app.post("/reset")
