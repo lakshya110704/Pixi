@@ -1,18 +1,23 @@
 # Pixi
 
-A voice assistant that runs on your own PC. Say "hey Pixi" to a web page on your phone or computer, or talk to it
-through an Alexa skill. Speech recognition (faster-whisper), the language model (Ollama, `qwen3:8b`) and the voice
+A voice assistant that runs on your own PC. Tap a button on a web page on your phone or computer and speak, or talk
+to it through an Alexa skill. Speech recognition (faster-whisper), the language model (Ollama, `qwen3:8b`) and the voice
 (Kokoro) all run locally.
 
 ## What it can do
 - Answer questions; report GPU, home server status, time and weather; give a daily briefing
+- Report PC health (CPU, memory, disk), mute and unmute, and keep short notes (in `notes.txt`, never committed)
+- Add a slide to a PowerPoint presentation (needs PowerPoint installed)
 - Open apps and a fixed list of websites; search Google, YouTube and Spotify
 - Minimize, maximize, switch and close windows; volume and media keys
 - Lock or sleep the PC, restart Docker containers on a home server (both sleep and restart ask first)
+- Anything else: run one PowerShell command written by the model, only after you say "yes"
 
 ## How it stays safe
-- Actions are a fixed, named list. The model picks one; it never writes a command or a URL.
-- Sleep and restarts need a spoken "yes" that the code checks, not the model.
+- Actions are a fixed, named list, and the model picks one. The exception is `run_task`, where the model writes a
+  PowerShell command that runs as your Windows user. It is read back to you first, so say "yes" only if you
+  understand it. Remove `run_task` from `ACTIONS` and `TOOLS` in `server.py` if you don't want this.
+- Sleep, restarts and `run_task` need a spoken "yes" that the code checks, not the model.
 - The web page has **no login**. It listens on localhost only; reach it from your other devices through a private
   network such as Tailscale Serve. Never expose port 8000 to the internet.
 - The only public part is the Alexa gateway (port 8001, `/alexa`). It checks Amazon's signature and your skill ID.
