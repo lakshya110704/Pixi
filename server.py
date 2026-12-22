@@ -16,7 +16,7 @@ SYSTEM = ("You are Pixi, a witty, concise voice assistant. Replies are spoken al
           "the homelab server, the PC's GPU, or the time; summarize their output in plain speech. "
           "Live facts change: ALWAYS call the tool again for every such question and never reuse a time or number from an earlier reply. "
           "You can also control playback, open and close apps, move windows around, search Google, YouTube or Spotify (you cannot see the results, so never guess them; you have no news, scores or prices), give a daily briefing, lock the PC, set its volume, and (after the user confirms) sleep the PC or restart a homelab container. "
-          "Only say an action is done if the tool result says so; if it says NOT DONE YET, ask the user to say yes to confirm and wait.")
+          "For any other job on the PC that no tool covers, call run_task with ONE PowerShell command; the user must say yes before it runs. You can also mute or unmute the PC, report PC health (CPU, memory, disk), and save or read short notes. Only say an action is done if the tool result says so; if it says NOT DONE YET, ask the user to say yes to confirm and wait.")
 
 
 def _run(cmd):
@@ -87,7 +87,28 @@ def _briefing():
 
 TOOL_IMPL["daily_briefing"] = ("Daily briefing: date, weather, homelab and GPU in one go. Summarise in at most four short sentences", _briefing)
 TOOL_IMPL["weather"] = ("Today's weather at home", _weather)
-TOOL_LABEL = {"homelab_status": "homelab", "gpu_status": "GPU", "current_time": "clock", "daily_briefing": "briefing", "weather": "weather"}
+
+
+def _pc_health():
+    import psutil
+    d = psutil.disk_usage("C:\\")
+    up = datetime.timedelta(seconds=int(time.time() - psutil.boot_time()))
+    return (f"CPU {psutil.cpu_percent(interval=0.5):.0f} percent, memory {psutil.virtual_memory().percent:.0f} percent used, "
+            f"disk C {d.percent:.0f} percent full with {d.free // 2**30} GB free, PC up {up.days} days {up.seconds // 3600} hours.")
+
+
+NOTES = os.path.join(HERE, "notes.txt")  # private, kept out of git
+
+
+def _read_notes():
+    if not os.path.exists(NOTES):
+        return "No notes yet."
+    return "Latest notes:\n" + "\n".join(open(NOTES, encoding="utf-8").read().splitlines()[-5:])
+
+
+TOOL_IMPL["pc_health"] = ("CPU, memory, disk space and uptime of this PC", _pc_health)
+TOOL_IMPL["read_notes"] = ("The user's last five saved notes", _read_notes)
+TOOL_LABEL = {"homelab_status": "homelab", "gpu_status": "GPU", "current_time": "clock", "daily_briefing": "briefing", "weather": "weather", "pc_health": "PC health", "read_notes": "notes"}
 current_tool = ""  # what is running right now, polled by the page; shortcut: one global, fine for one user at a time
 used_tools = contextvars.ContextVar("used_tools", default=None)
 TOOLS = [{"type": "function", "function": {"name": n, "description": d,
@@ -130,6 +151,28 @@ def _volume(level):
         comtypes.CoUninitialize()
 
 
+def _mute(state):
+    import comtypes
+    from pycaw.pycaw import AudioUtilities
+    if state not in ("mute", "unmute"):
+        raise ValueError("state must be mute or unmute")
+    comtypes.CoInitialize()
+    try:
+        AudioUtilities.GetSpeakers().EndpointVolume.SetMute(int(state == "mute"), None)
+        return "Muted." if state == "mute" else "Unmuted."
+    finally:
+        comtypes.CoUninitialize()
+
+
+def _add_note(text):
+    text = " ".join(str(text).split())[:300]
+    if not text:
+        raise ValueError("empty note")
+    with open(NOTES, "a", encoding="utf-8") as f:
+        f.write(f"{datetime.datetime.now():%d %b %H:%M} {text}\n")
+    return "Noted."
+
+
 # Websites opened in Chrome by name. A fixed list: speech never becomes a URL. Add a line to add a site.
 SITES = {"netflix": "https://www.netflix.com", "hotstar": "https://www.hotstar.com", "jiohotstar": "https://www.hotstar.com",
          "primevideo": "https://www.primevideo.com", "amazonprime": "https://www.primevideo.com", "sonyliv": "https://www.sonyliv.com",
@@ -156,6 +199,17 @@ def _restart(name):
     return _run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", SSH_HOST, f"docker restart {name}"]) and f"Restarted {name}."
 
 
+def _run_task(command):
+    """Run one PowerShell command as the signed-in user. Only reachable through the spoken-yes check in think(), never directly."""
+    command = str(command).strip()
+    if not command or len(command) > 500:
+        raise ValueError("command must be 1 to 500 characters")
+    print(f"run_task: {command!r}", flush=True)
+    out = _run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command])  # shortcut: 20 s limit from _run, no admin rights
+    out = " ".join(out.split())  # one line: a PowerShell table read aloud is unreadable
+    return ("Done. " + out[:300]) if out else "Done."
+
+
 # name -> (function, needs spoken confirmation, label shown/spoken when asking)
 ACTIONS = {
     "open_app": (_open_app, False, lambda a: f"open {a.get('name')}"),
@@ -165,6 +219,9 @@ ACTIONS = {
     "lock_pc": (_lock, False, lambda a: "lock the PC"),
     "sleep_pc": (_sleep, True, lambda a: "put the PC to sleep"),
     "set_volume": (_volume, False, lambda a: f"set the volume to {a.get('level')}"),
+    "mute": (_mute, False, lambda a: f"{a.get('state')} the PC"),
+    "add_note": (_add_note, False, lambda a: "save a note"),
+    "run_task": (_run_task, True, lambda a: f"run this command: {a.get('command')}"),
     "restart_container": (_restart, True, lambda a: f"restart {a.get('name')}"),
 }
 def _fn(name, desc, props=None, req=None):
@@ -179,10 +236,17 @@ TOOLS += [
     _fn("lock_pc", "Lock the home PC's screen"),
     _fn("sleep_pc", "Put the home PC to sleep (needs user confirmation)"),
     _fn("set_volume", "Set the home PC speaker volume from 0 to 100; 0 mutes", {"level": {"type": "integer"}}, ["level"]),
+    _fn("mute", "Mute or unmute the home PC speakers", {"state": {"type": "string", "enum": ["mute", "unmute"]}}, ["state"]),
+    _fn("add_note", "Save a short note the user dictates, such as a reminder or shopping item", {"text": {"type": "string"}}, ["text"]),
+    _fn("run_task", "Run one PowerShell command on the home PC when no other tool fits (needs user confirmation). Never use it for things another tool does", {"command": {"type": "string"}}, ["command"]),
     _fn("restart_container", "Restart a Docker container on the homelab (needs user confirmation)",
         {"name": {"type": "string", "enum": list(ALLOWED_CONTAINERS)}}, ["name"]),
 ]
-TOOL_LABEL.update({"media": "media", "window": "window", "search": "search", "open_app": "app", "lock_pc": "lock", "sleep_pc": "sleep", "set_volume": "volume", "restart_container": "restart"})
+TOOL_LABEL.update({"media": "media", "window": "window", "search": "search", "open_app": "app", "lock_pc": "lock", "sleep_pc": "sleep", "set_volume": "volume", "mute": "mute", "add_note": "notes", "run_task": "task", "restart_container": "restart"})
+CAN_DO = re.compile(r"^\W*(?:(?:hey|hi)\W+)?(?:what|which)\b.{0,25}\b(?:can|could) you do\b|^\W*(?:what are|list) your (?:abilities|skills|features|commands)|^\W*help\W*$", re.I)
+NOTE = re.compile(r"^\W*(?:(?:please\s+)?(?:take|make|add|save)\s+(?:a\s+)?note|note(?:\s+down)?|remember|remind me)\b(?:\s+(?:that|to))?\W*(.*)$", re.I | re.S)
+CAN_DO_REPLY = ("I can open apps and sites, search, control playback, volume and windows, lock the PC, "
+                "check the homelab, weather and PC health, and keep notes.")
 PENDING = {"name": None, "args": {}, "at": 0.0}
 CONFIRM_SECS = 30
 YES = re.compile(r"^\W*(yes|yeah|yep|yup|sure|confirm|confirmed|do it|go ahead|please do|affirmative)\b", re.I)
@@ -286,6 +350,11 @@ async def think(heard: str) -> str:
                 return out or "Done."
             if NO.match(heard):
                 return "Okay, cancelled."
+    m = NOTE.match(heard)
+    if m and m.group(1).strip():  # code saves it: the model said "saved" without calling the tool
+        return _add_note(m.group(1))
+    if CAN_DO.match(heard):  # fixed short answer: the model reads out every tool and rambles
+        return CAN_DO_REPLY
     history.append({"role": "user", "content": heard})
     del history[:-12]
     msgs = [{"role": "system", "content": SYSTEM}] + history
