@@ -1,7 +1,7 @@
 import urllib.parse
 import contextvars
 import numpy as np
-import json, threading, asyncio, datetime, subprocess, io, tempfile, wave, os, re, time, urllib.parse
+import platform, socket, json, threading, asyncio, datetime, subprocess, io, tempfile, wave, os, re, time, urllib.parse
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, Response
@@ -16,7 +16,7 @@ SYSTEM = ("You are Pixi, a witty, concise voice assistant. Replies are spoken al
           "the homelab server, the PC's GPU, or the time; summarize their output in plain speech. "
           "Live facts change: ALWAYS call the tool again for every such question and never reuse a time or number from an earlier reply. "
           "You can also control playback, open and close apps, move windows around, search Google, YouTube or Spotify (you cannot see the results, so never guess them; you have no news, scores or prices), give a daily briefing, lock the PC, set its volume, and (after the user confirms) sleep the PC or restart a homelab container. "
-          "To make a PowerPoint slide use make_slide, never open_app; give it a body only if the user said what the body should be. For any other job on the PC that no tool covers, including looking up facts about this PC (its name, IP address, version, processes) and changing files or folders, call run_task with ONE PowerShell command. Never answer that you cannot do something on the PC, and never ask for permission yourself: for run_task, sleep_pc and restart_container just call the tool, and the system asks the user to say yes before anything happens. A question about how to do something is only a question: answer it. You can also mute or unmute the PC, report PC health (CPU, memory, disk), and save or read short notes. Only say an action is done if the tool result says so; if it says NOT DONE YET, ask the user to say yes to confirm and wait.")
+          "To make a PowerPoint slide use make_slide, never open_app; give it a body only if the user said what the body should be. For any other job on the PC that no tool covers, including changing files or folders, call run_task with ONE PowerShell command. Never answer that you cannot do something on the PC, and never ask for permission yourself: for run_task, sleep_pc, empty_recycle_bin and restart_container just call the tool, and the system asks the user to say yes before anything happens. A question about how to do something is only a question: answer it. You can also mute or unmute the PC, switch dark mode, empty the recycle bin, and use pc_health for this PC's name, IP address, Windows version, running programs, CPU, memory and disk, and save or read short notes. Only say an action is done if the tool result says so; if it says NOT DONE YET, ask the user to say yes to confirm and wait.")
 
 
 def _run(cmd):
@@ -93,7 +93,19 @@ def _pc_health():
     import psutil
     d = psutil.disk_usage("C:\\")
     up = datetime.timedelta(seconds=int(time.time() - psutil.boot_time()))
-    return (f"CPU {psutil.cpu_percent(interval=0.5):.0f} percent, memory {psutil.virtual_memory().percent:.0f} percent used, "
+    mem = {}
+    for p in psutil.process_iter(["name", "memory_info"]):
+        if p.info["memory_info"]:
+            mem[p.info["name"]] = mem.get(p.info["name"], 0) + p.info["memory_info"].rss
+    top = ", ".join(f"{n.removesuffix('.exe')} {b / 2**30:.1f} GB" for n, b in sorted(mem.items(), key=lambda x: -x[1])[:3])
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:  # sends nothing: only asks which local address would be used
+        try:
+            sock.connect(("8.8.8.8", 80))
+            ip = sock.getsockname()[0]
+        except OSError:
+            ip = "unknown, no network"
+    return (f"Computer name {platform.node()}, local IP address {ip}, Windows {11 if int(platform.version().split('.')[-1]) >= 22000 else platform.release()} build {platform.version()}, "
+            f"most memory used by {top}. CPU {psutil.cpu_percent(interval=0.5):.0f} percent, memory {psutil.virtual_memory().percent:.0f} percent used, "
             f"disk C {d.percent:.0f} percent full with {d.free // 2**30} GB free, PC up {up.days} days {up.seconds // 3600} hours.")
 
 
@@ -106,7 +118,7 @@ def _read_notes():
     return "Latest notes:\n" + "\n".join(open(NOTES, encoding="utf-8").read().splitlines()[-5:])
 
 
-TOOL_IMPL["pc_health"] = ("CPU, memory, disk space and uptime of this PC", _pc_health)
+TOOL_IMPL["pc_health"] = ("Facts about this PC: computer name, IP address, Windows version, which programs use the most memory, CPU, memory, disk space and uptime", _pc_health)
 TOOL_IMPL["read_notes"] = ("The user's last five saved notes", _read_notes)
 TOOL_LABEL = {"homelab_status": "homelab", "gpu_status": "GPU", "current_time": "clock", "daily_briefing": "briefing", "weather": "weather", "pc_health": "PC health", "read_notes": "notes"}
 current_tool = ""  # what is running right now, polled by the page; shortcut: one global, fine for one user at a time
@@ -129,6 +141,22 @@ def _lock():
 def _sleep():  # delayed so the spoken reply can finish first; shortcut: plain sleep, hibernates instead if Windows hibernate is on
     threading.Timer(10, lambda: subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"])).start()
     return "The PC will go to sleep in a few seconds."
+
+
+def _dark_mode(mode):
+    import ctypes, winreg
+    light = {"dark": 0, "light": 1}[mode]
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", 0, winreg.KEY_SET_VALUE) as k:
+        for name in ("AppsUseLightTheme", "SystemUsesLightTheme"):
+            winreg.SetValueEx(k, name, 0, winreg.REG_DWORD, light)
+    ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x1A, 0, "ImmersiveColorSet", 2, 1000, None)  # tell open windows to redraw
+    return f"Switched to {mode} mode."
+
+
+def _empty_recycle_bin():  # permanent, so it sits behind the spoken "yes"
+    cmd = "Clear-RecycleBin -Force -ErrorAction SilentlyContinue; (New-Object -ComObject Shell.Application).NameSpace(10).Items().Count"
+    left = subprocess.run(["powershell", "-NoProfile", "-Command", cmd], capture_output=True, text=True, timeout=120).stdout.strip()
+    return "The recycle bin is empty." if left == "0" else "I couldn't empty all of the recycle bin."
 
 
 def _volume(level):
@@ -200,6 +228,8 @@ def _restart(name):
 
 
 def _make_slide(title, body=""):
+    if str(body).strip(" .!").lower() == str(title).strip(" .!").lower():  # the model copies the title into the body
+        body = ""
     return _run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(HERE, "make_slide.ps1"),
                  "-Title", str(title)[:200], "-Body", str(body)[:600]])
 
@@ -225,6 +255,8 @@ ACTIONS = {
     "sleep_pc": (_sleep, True, lambda a: "put the PC to sleep"),
     "set_volume": (_volume, False, lambda a: f"set the volume to {a.get('level')}"),
     "mute": (_mute, False, lambda a: f"{a.get('state')} the PC"),
+    "dark_mode": (_dark_mode, False, lambda a: f"switch to {a.get('mode')} mode"),
+    "empty_recycle_bin": (_empty_recycle_bin, True, lambda a: "permanently empty the recycle bin"),
     "add_note": (_add_note, False, lambda a: "save a note"),
     "make_slide": (_make_slide, False, lambda a: f"add a slide {a.get('title')}"),
     "run_task": (_run_task, True, lambda a: f"run this command: {a.get('command')}"),
@@ -243,13 +275,15 @@ TOOLS += [
     _fn("sleep_pc", "Put the home PC to sleep (needs user confirmation)"),
     _fn("set_volume", "Set the home PC speaker volume from 0 to 100; 0 mutes", {"level": {"type": "integer"}}, ["level"]),
     _fn("mute", "Mute or unmute the home PC speakers", {"state": {"type": "string", "enum": ["mute", "unmute"]}}, ["state"]),
+    _fn("dark_mode", "Switch Windows between dark mode and light mode", {"mode": {"type": "string", "enum": ["dark", "light"]}}, ["mode"]),
+    _fn("empty_recycle_bin", "Permanently delete everything in the recycle bin (needs user confirmation). Only when told to empty it, never for a question about how to"),
     _fn("add_note", "Save a short note the user dictates, such as a reminder or shopping item", {"text": {"type": "string"}}, ["text"]),
     _fn("make_slide", "Add a slide to a PowerPoint presentation on the home PC (starts PowerPoint and a new presentation if none is open). Use for any request to make or add a slide", {"title": {"type": "string"}, "body": {"type": "string"}}, ["title"]),
     _fn("run_task", "Run one PowerShell command on the home PC when no other tool fits (needs user confirmation). Never use it for things another tool does", {"command": {"type": "string"}}, ["command"]),
     _fn("restart_container", "Restart a Docker container on the homelab (needs user confirmation)",
         {"name": {"type": "string", "enum": list(ALLOWED_CONTAINERS)}}, ["name"]),
 ]
-TOOL_LABEL.update({"media": "media", "window": "window", "search": "search", "open_app": "app", "lock_pc": "lock", "sleep_pc": "sleep", "set_volume": "volume", "mute": "mute", "add_note": "notes", "make_slide": "slide", "run_task": "task", "restart_container": "restart"})
+TOOL_LABEL.update({"media": "media", "window": "window", "search": "search", "open_app": "app", "lock_pc": "lock", "sleep_pc": "sleep", "set_volume": "volume", "mute": "mute", "add_note": "notes", "dark_mode": "theme", "empty_recycle_bin": "recycle bin", "make_slide": "slide", "run_task": "task", "restart_container": "restart"})
 CAN_DO = re.compile(r"^\W*(?:(?:hey|hi)\W+)?(?:what|which)\b.{0,25}\b(?:can|could) you do\b|^\W*(?:what are|list) your (?:abilities|skills|features|commands)|^\W*help\W*$", re.I)
 NOTE = re.compile(r"^\W*(?:(?:please\s+)?(?:take|make|add|save)\s+(?:a\s+)?note|note(?:\s+down)?|remember|remind me)\b(?:\s+(?:that|to))?\W*(.*)$", re.I | re.S)
 CAN_DO_REPLY = ("I can open apps and sites, search, control playback, volume and windows, lock the PC, "
